@@ -7,7 +7,7 @@ import { closePool, getPool } from "../src/core/db.ts";
 import { deliver } from "../src/core/delivery.ts";
 import { createEndpoint } from "../src/core/endpoints.ts";
 import { fanOutEvent } from "../src/core/fanout.ts";
-import type { Publisher, Topic } from "../src/core/kafka.ts";
+import { TOPICS, type Publisher, type Topic } from "../src/core/kafka.ts";
 import { sweepOutbox } from "../src/core/outbox.ts";
 import { verify } from "../src/core/signing.ts";
 
@@ -40,6 +40,7 @@ describe.skipIf(!hasDb)("delivery pipeline (integration)", () => {
 
   beforeAll(async () => {
     process.env.ALLOW_HTTP_ENDPOINTS = "true";
+    process.env.ALLOW_PRIVATE_ENDPOINTS = "true";
     appId = (await createApp(`pipeline-${randomUUID()}`)).app.id;
     server = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -80,7 +81,7 @@ describe.skipIf(!hasDb)("delivery pipeline (integration)", () => {
 
     const { rows } = await getPool().query(`SELECT endpoint_id FROM deliveries WHERE event_id = $1`, [eventId]);
     expect(rows.map((r) => r.endpoint_id).sort()).toEqual([pay.endpoint.id, all.endpoint.id].sort());
-    expect(sent.every((m) => m.topic === "deliveries")).toBe(true);
+    expect(sent.every((m) => m.topic === TOPICS.deliveries)).toBe(true);
     expect(new Set(sent.map((m) => m.key))).toEqual(new Set([pay.endpoint.id, all.endpoint.id]));
 
     await getPool().query(`DELETE FROM endpoints WHERE app_id = $1`, [appId]);
@@ -175,7 +176,7 @@ describe.skipIf(!hasDb)("delivery pipeline (integration)", () => {
 
     // Other test files may leave unpublished rows too, so check this event specifically.
     await sweepOutbox({ olderThanMs: 30_000 }, memoryPublisher);
-    expect(sent.some((m) => m.topic === "events" && m.value.event_id === eventId)).toBe(true);
+    expect(sent.some((m) => m.topic === TOPICS.events && m.value.event_id === eventId)).toBe(true);
     const { rows } = await getPool().query(`SELECT published_at FROM outbox WHERE event_id = $1`, [eventId]);
     expect(rows[0].published_at).not.toBeNull();
   });

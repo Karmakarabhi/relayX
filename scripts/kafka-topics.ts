@@ -1,5 +1,5 @@
 import { Admin } from "@platformatic/kafka";
-import { kafkaClientOptions, TOPIC_PARTITIONS, type Topic } from "../src/core/kafka.ts";
+import { kafkaClientOptions, TOPIC_PARTITIONS, TOPICS } from "../src/core/kafka.ts";
 
 // Creates the RelayX topics if they don't exist. Usage: npm run kafka:topics
 const replicas = Number(process.env.KAFKA_REPLICAS ?? 1); // 1 locally; 3 on Confluent/Redpanda Cloud
@@ -8,7 +8,8 @@ const admin = new Admin(kafkaClientOptions("relayx-admin"));
 
 try {
   const existing = new Set(await admin.listTopics());
-  for (const [topic, partitions] of Object.entries(TOPIC_PARTITIONS) as [Topic, number][]) {
+  for (const [name, partitions] of Object.entries(TOPIC_PARTITIONS) as [keyof typeof TOPICS, number][]) {
+    const topic = TOPICS[name];
     if (existing.has(topic)) {
       console.log(`exists   ${topic}`);
       continue;

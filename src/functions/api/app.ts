@@ -3,12 +3,14 @@ import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { authenticate, type AppRecord } from "../../core/apps.ts";
+import * as deliveries from "../../core/deliveries.ts";
 import * as endpoints from "../../core/endpoints.ts";
 import { ApiError } from "../../core/errors.ts";
 import * as events from "../../core/events.ts";
 import {
   createEndpointBody,
   idempotencyKey,
+  listDeliveriesQuery,
   publishEventBody,
   updateEndpointBody,
 } from "../../core/schemas.ts";
@@ -117,6 +119,26 @@ v1.get("/events/:id", async (c) => c.json(await events.getEvent(c.var.app.id, id
 
 v1.get("/events/:id/deliveries", async (c) =>
   c.json({ data: await events.listDeliveriesForEvent(c.var.app.id, idParam(c)) }),
+);
+
+// ---- Deliveries (status, DLQ, replay) ----
+
+v1.get("/deliveries", async (c) => {
+  const query = listDeliveriesQuery.safeParse(c.req.query());
+  if (!query.success) {
+    throw new ApiError(400, "validation_error", "Invalid query parameters", z.flattenError(query.error));
+  }
+  return c.json({ data: await deliveries.listDeliveries(c.var.app.id, query.data) });
+});
+
+v1.get("/deliveries/:id", async (c) => c.json(await deliveries.getDelivery(c.var.app.id, idParam(c))));
+
+v1.post("/deliveries/:id/replay", async (c) =>
+  c.json(await deliveries.replayDelivery(c.var.app.id, idParam(c)), 202),
+);
+
+v1.post("/endpoints/:id/replay-dead", async (c) =>
+  c.json({ replayed: await deliveries.replayDeadForEndpoint(c.var.app.id, idParam(c)) }, 202),
 );
 
 api.route("/v1", v1);

@@ -1,3 +1,4 @@
+import { resetCircuit } from "./circuit.ts";
 import { encryptSecret, generateSigningSecret } from "./crypto.ts";
 import { getPool } from "./db.ts";
 import { notFound } from "./errors.ts";
@@ -70,6 +71,8 @@ export async function updateEndpoint(
     ],
   );
   if (!rows[0]) throw notFound("Endpoint");
+  // A re-enabled endpoint or a new URL starts with a clean failure history (circuit closed).
+  if (input.status === "active" || input.url) await resetCircuit(id);
   return rows[0];
 }
 

@@ -1,18 +1,24 @@
 import { ProduceAcks, Producer, stringSerializers } from "@platformatic/kafka";
 
+/**
+ * Optional prefix so several environments can share one Kafka cluster without reading each
+ * other's messages (e.g. "test." for the test suite, "staging." for a staging stage).
+ */
+const prefix = process.env.KAFKA_TOPIC_PREFIX ?? "";
+
 export const TOPICS = {
-  events: "events",
-  deliveries: "deliveries",
-  deliveriesDlq: "deliveries.dlq",
+  events: `${prefix}events`,
+  deliveries: `${prefix}deliveries`,
+  deliveriesDlq: `${prefix}deliveries.dlq`,
 } as const;
 
 export type Topic = (typeof TOPICS)[keyof typeof TOPICS];
 
 /** Partition counts from PLAN.md section 6. */
-export const TOPIC_PARTITIONS: Record<Topic, number> = {
+export const TOPIC_PARTITIONS: Record<keyof typeof TOPICS, number> = {
   events: 6,
   deliveries: 12,
-  "deliveries.dlq": 3,
+  deliveriesDlq: 3,
 };
 
 /** Message on the "events" topic (key = event_id). The database stays the source of truth. */

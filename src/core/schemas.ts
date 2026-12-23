@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { blockedHostReason } from "./ssrf.ts";
 
 /** Dot-separated lowercase segments, e.g. payment.succeeded */
 export const eventType = z
@@ -8,22 +9,33 @@ export const eventType = z
 
 const subscribedType = z.union([z.literal("*"), eventType]);
 
-function isAllowedUrl(value: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  if (url.protocol === "https:") return true;
-  return url.protocol === "http:" && process.env.ALLOW_HTTP_ENDPOINTS === "true";
-}
-
-// Note: full SSRF protection (DNS resolution + private IP blocking) happens at delivery time (Week 3).
+/**
+ * Endpoint URL rules: https (http only when ALLOW_HTTP_ENDPOINTS=true), no credentials in the URL,
+ * and no private/internal hosts (SSRF). Hostnames are checked again at connect time, see ssrf.ts.
+ */
 export const endpointUrl = z
   .string()
   .max(2048)
-  .refine(isAllowedUrl, "must be a valid https:// URL");
+  .superRefine((value, ctx) => {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      ctx.addIssue({ code: "custom", message: "must be a valid URL" });
+      return;
+    }
+    const httpAllowed = process.env.ALLOW_HTTP_ENDPOINTS === "true";
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && httpAllowed)) {
+      ctx.addIssue({ code: "custom", message: httpAllowed ? "must be an http(s):// URL" : "must be an https:// URL" });
+      return;
+    }
+    if (url.username || url.password) {
+      ctx.addIssue({ code: "custom", message: "must not contain credentials" });
+      return;
+    }
+    const reason = blockedHostReason(url);
+    if (reason) ctx.addIssue({ code: "custom", message: `not allowed: ${reason}` });
+  });
 
 export const createEndpointBody = z.object({
   url: endpointUrl,
@@ -47,6 +59,14 @@ export const publishEventBody = z.object({
 
 export const idempotencyKey = z.string().min(1).max(255);
 
+export const listDeliveriesQuery = z.object({
+  status: z.enum(["pending", "success", "failed", "dead"]).optional(),
+  endpoint_id: z.uuid().optional(),
+  before: z.iso.datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export type ListDeliveriesQuery = z.infer<typeof listDeliveriesQuery>;
 export type CreateEndpointInput = z.infer<typeof createEndpointBody>;
 export type UpdateEndpointInput = z.infer<typeof updateEndpointBody>;
 export type PublishEventInput = z.infer<typeof publishEventBody>;

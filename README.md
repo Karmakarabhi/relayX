@@ -6,7 +6,7 @@ Built with TypeScript, Kafka, Postgres and AWS Lambda. Full design and roadmap: 
 
 ## Status
 
-Weeks 1–2 of 6 done: API, idempotency, transactional outbox, Kafka fan-out, signed delivery with timeouts and per-delivery leases. Retry scheduling, circuit breaker and DLQ come in Week 3.
+Weeks 1–3 of 6 done: API, idempotency, transactional outbox, Kafka fan-out, signed delivery, retries with backoff, per-endpoint circuit breaker, dead-letter queue with replay, SSRF protection. AWS deployment comes in Week 4.
 
 ## How an event flows
 
@@ -14,7 +14,20 @@ Weeks 1–2 of 6 done: API, idempotency, transactional outbox, Kafka fan-out, si
 POST /v1/events ──▶ Postgres (event + outbox, one transaction) ──▶ Kafka "events"
    ──▶ fan-out: 1 delivery row per subscribed endpoint ──▶ Kafka "deliveries" (key = endpoint_id)
    ──▶ delivery worker: signed POST, 10 s timeout ──▶ success, or failed + next_attempt_at
+   ──▶ retry scheduler (every minute) re-queues due retries ──▶ after 8 attempts: dead + "deliveries.dlq"
 ```
+
+## When an endpoint fails
+
+| Situation | What RelayX does |
+|---|---|
+| Error, timeout or non-2xx | Retries after 30s, 2m, 10m, 30m, 1h, 3h, 6h, 12h (±20% jitter) |
+| 5 failures in a row | Opens the endpoint's circuit: stops calling it for 5 min, then sends one probe |
+| Probe succeeds | Closes the circuit; deferred deliveries go out immediately |
+| 8 attempts used | Marks the delivery `dead` and publishes it to `deliveries.dlq` |
+| Endpoint fixed | `POST /v1/endpoints/:id/replay-dead` re-sends all its dead deliveries |
+| Endpoint disabled | Its pending deliveries go `dead`; replay them after re-enabling |
+| URL points at a private network | Rejected at registration, and blocked again at connect time |
 
 ## Run locally
 
@@ -34,7 +47,7 @@ Then, in three terminals:
 
 ```bash
 npm run dev        # API on http://localhost:3000
-npm run worker     # fan-out + delivery consumers + outbox sweeper (stands in for the Lambdas)
+npm run worker     # fan-out + delivery consumers, retry scheduler, outbox sweeper (stands in for the Lambdas)
 npm run receiver   # a test endpoint on http://localhost:4000 that verifies signatures
 ```
 
@@ -63,7 +76,7 @@ curl -s localhost:3000/v1/events/<event_id>/deliveries -H "Authorization: Bearer
 
 The receiver prints `signature=valid`. Run it with `RECEIVER_MODE=fail` (always 500) or `RECEIVER_MODE=slow` (15 s, longer than the timeout) to see failures recorded. A slow endpoint doesn't delay deliveries to other endpoints.
 
-`ALLOW_HTTP_ENDPOINTS=true` in `.env` permits `http://localhost` URLs for local testing only.
+`ALLOW_HTTP_ENDPOINTS=true` and `ALLOW_PRIVATE_ENDPOINTS=true` in `.env` permit `http://localhost` URLs for local testing only. Never set them in production: the second one turns off SSRF protection.
 
 ## What receivers get
 
@@ -96,6 +109,10 @@ npm run typecheck
 | POST | `/v1/endpoints/:id/rotate-secret` | New signing secret |
 | POST | `/v1/events` | Publish. `Idempotency-Key` header required. `202` |
 | GET | `/v1/events/:id` · `/v1/events/:id/deliveries` | Event and its deliveries |
+| GET | `/v1/deliveries?status=dead&endpoint_id=&limit=&before=` | List deliveries, newest first (`status=dead` is the DLQ) |
+| GET | `/v1/deliveries/:id` | One delivery with every attempt |
+| POST | `/v1/deliveries/:id/replay` | Re-send a dead or failed delivery |
+| POST | `/v1/endpoints/:id/replay-dead` | Re-send all dead deliveries of an endpoint |
 
 Errors use one shape: `{ "error": { "code": "...", "message": "...", "details": ... } }`.
 
@@ -103,7 +120,7 @@ Errors use one shape: `{ "error": { "code": "...", "message": "...", "details": 
 
 | Path | |
 |---|---|
-| `src/core/` | All logic: events, outbox, fanout, delivery, signing, backoff, kafka |
-| `src/functions/*/handler.ts` | Thin AWS Lambda entry points (API, fan-out, delivery) |
+| `src/core/` | All logic: events, outbox, fanout, delivery, scheduler, circuit, ssrf, http, signing, backoff, kafka |
+| `src/functions/*/handler.ts` | Thin AWS Lambda entry points (API, fan-out, delivery, retry scheduler, outbox sweeper) |
 | `src/local/` | Local API server, worker (Kafka consumers) and test receiver |
 | `db/migrations/` | SQL migrations, applied by `npm run migrate` |

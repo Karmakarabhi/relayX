@@ -6,12 +6,13 @@ import { fanOutEvent } from "../core/fanout.ts";
 import { closeProducer, kafkaClientOptions, TOPICS, type DeliveryMessage, type EventMessage } from "../core/kafka.ts";
 import { errorMessage, log } from "../core/log.ts";
 import { sweepOutbox } from "../core/outbox.ts";
+import { requeueDue } from "../core/scheduler.ts";
 
 /**
  * Local stand-in for the Lambda Kafka triggers + cron:
  *  - "events" topic     → fanOutEvent    (same code as functions/fanout)
  *  - "deliveries" topic → deliver        (same code as functions/delivery)
- *  - every 10 s         → sweepOutbox
+ *  - every 10 s         → sweepOutbox and requeueDue (the retry scheduler)
  *
  * Like Lambda, each partition is processed independently and in order, so a slow
  * endpoint on one partition doesn't block the others. Offsets are committed only
@@ -22,7 +23,8 @@ type Batch = MessagesBatch<string, string, string, string>;
 
 const BATCH_RETRIES = 3;
 const MAX_IN_FLIGHT_BATCHES = 24;
-const SWEEP_INTERVAL_MS = 10_000;
+/** Locally the cron jobs run every 10 s; in AWS every minute. */
+const TIMER_INTERVAL_MS = 10_000;
 
 const consumers: Consumer<string, string, string, string>[] = [];
 const streams: { close(): Promise<void> }[] = [];
@@ -86,19 +88,27 @@ async function consume(topic: string, groupId: string, handle: (values: string[]
   log("info", "consuming", { topic, groupId });
 }
 
-let sweeping = false;
-const sweepTimer = setInterval(async () => {
-  if (sweeping) return;
-  sweeping = true;
-  try {
-    const n = await sweepOutbox({ olderThanMs: SWEEP_INTERVAL_MS });
-    if (n > 0) log("info", "outbox sweep republished events", { count: n });
-  } catch (err) {
-    log("warn", "outbox sweep failed", { error: errorMessage(err) });
-  } finally {
-    sweeping = false;
-  }
-}, SWEEP_INTERVAL_MS);
+/** Runs fn every ms, never overlapping with itself (like a one-at-a-time cron). */
+function every(name: string, ms: number, fn: () => Promise<number>): NodeJS.Timeout {
+  let running = false;
+  return setInterval(async () => {
+    if (running) return;
+    running = true;
+    try {
+      const n = await fn();
+      if (n > 0) log("info", name, { count: n });
+    } catch (err) {
+      log("warn", `${name} failed`, { error: errorMessage(err) });
+    } finally {
+      running = false;
+    }
+  }, ms);
+}
+
+const timers = [
+  every("outbox sweep republished events", TIMER_INTERVAL_MS, () => sweepOutbox({ olderThanMs: TIMER_INTERVAL_MS })),
+  every("retry scheduler requeued deliveries", TIMER_INTERVAL_MS, () => requeueDue()),
+];
 
 await consume(TOPICS.events, "relayx-fanout", (values) =>
   processAll(values.map((v) => JSON.parse(v) as EventMessage), (m) => fanOutEvent(m.event_id)),
@@ -109,7 +119,7 @@ await consume(TOPICS.deliveries, "relayx-delivery", (values) =>
 
 async function shutdown() {
   log("info", "shutting down");
-  clearInterval(sweepTimer);
+  timers.forEach(clearInterval);
   await Promise.allSettled(streams.map((s) => s.close()));
   await Promise.allSettled(consumers.map((c) => c.close()));
   await closeProducer();

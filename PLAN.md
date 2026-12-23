@@ -54,8 +54,10 @@ Auth on every `/v1` call: `Authorization: Bearer <api_key>`.
 | POST | `/v1/endpoints/:id/rotate-secret` | New signing secret | 1 ✅ |
 | POST | `/v1/events` | Publish (`Idempotency-Key` header required) → `202` | 1 ✅ |
 | GET | `/v1/events/:id`, `/v1/events/:id/deliveries` | Event + delivery status | 1 ✅ |
-| GET | `/v1/deliveries?status=dead` | DLQ list | 3 |
-| POST | `/v1/deliveries/:id/replay` | Re-queue a dead delivery | 3 |
+| GET | `/v1/deliveries?status=&endpoint_id=&limit=&before=` | List deliveries (`status=dead` is the DLQ) | 3 ✅ |
+| GET | `/v1/deliveries/:id` | One delivery with its attempt history | 3 ✅ |
+| POST | `/v1/deliveries/:id/replay` | Re-send a dead/failed delivery with a fresh retry budget | 3 ✅ |
+| POST | `/v1/endpoints/:id/replay-dead` | Replay all dead deliveries of an endpoint | 3 ✅ |
 
 ## 6. Kafka topics
 
@@ -74,23 +76,26 @@ Auth on every `/v1` call: `Authorization: Bearer <api_key>`.
 **Fan-out:** find active endpoints subscribed to the type (or `*`) → `INSERT deliveries … ON CONFLICT DO NOTHING` → publish one message per delivery to `deliveries`.
 
 **Delivery worker:**
-1. Load delivery; skip if `success`/`dead` (idempotent).
-2. Circuit `open` → reschedule without calling.
-3. Sign, POST with 10 s timeout. Process each Kafka batch concurrently (`Promise.allSettled`) so one slow endpoint doesn't stall the batch.
-4. Record a `delivery_attempts` row.
-5. 2xx → `success`, reset health. Else `attempt_count++`, `next_attempt_at = now + backoff`; after 8 attempts → `dead` + DLQ.
+1. Claim a 30 s lease, only if the delivery is due (`pending`, or `failed` with `next_attempt_at` reached). Otherwise skip: duplicates and early messages do nothing.
+2. Endpoint disabled → `dead` + DLQ (replayable once re-enabled).
+3. Circuit `open` → `deferred`: rescheduled for after the cooldown without calling the endpoint or using an attempt.
+4. Sign, POST with 10 s timeout through the SSRF-guarded client. Each Kafka batch is processed concurrently so one slow endpoint doesn't stall the batch.
+5. Record a `delivery_attempts` row and the circuit result.
+6. 2xx → `success`. Else `attempt_count++`, `next_attempt_at = now + backoff`; after 8 attempts → `dead` + DLQ.
 
-**Retry scheduler (cron, 1 min):**
+**Retry scheduler (cron, 1 min):** re-queues `failed` deliveries whose `next_attempt_at` passed and `pending` ones untouched for 60 s (lost to a crash), skipping any re-queued in the last 5 min (`requeued_at`).
 ```sql
 SELECT id FROM deliveries
-WHERE status = 'failed' AND next_attempt_at <= now()
+WHERE ((status = 'failed' AND next_attempt_at <= now())
+    OR (status = 'pending' AND updated_at <= now() - interval '60 seconds'))
+  AND (locked_until IS NULL OR locked_until < now())
+  AND (requeued_at IS NULL OR requeued_at <= now() - interval '5 minutes')
 LIMIT 500 FOR UPDATE SKIP LOCKED;
 ```
-→ republish to `deliveries`.
 
 **Backoff:** 30s → 2m → 10m → 30m → 1h → 3h → 6h → 12h, ±20% jitter (~22 h total).
 
-**Circuit breaker:** 5 consecutive failures → `open` for 5 min → `half_open` (one probe) → success closes, failure reopens.
+**Circuit breaker:** 5 consecutive failures → `open` for 5 min → `half_open` (exactly one probe; another may start if it hangs for 60 s) → success closes it and makes deferred deliveries due immediately; failure reopens it. Re-enabling an endpoint or changing its URL resets it.
 
 ## 8. Security
 
@@ -101,7 +106,7 @@ LIMIT 500 FOR UPDATE SKIP LOCKED;
   webhook-signature: v1,<base64(HMAC_SHA256(secret, id.timestamp.body))>
   ```
   Receivers reject timestamps older than 5 minutes.
-- **SSRF:** resolve DNS before each call, block private/loopback/link-local ranges (`10.x`, `127.x`, `169.254.x`, `::1`, …). HTTPS only in production.
+- **SSRF:** API rejects private/reserved IP literals, internal names (`localhost`, `*.internal`, `*.local`) and credentials in URLs. At send time, a custom DNS lookup checks every resolved address as the socket connects (defeats DNS rebinding), IP literals are checked directly, and redirects are never followed. Blocked: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, multicast/reserved, `::1`, `fc00::/7`, `fe80::/10`, and IPv4-mapped forms of all these. HTTPS only in production. `ALLOW_PRIVATE_ENDPOINTS=true` turns it off for local development.
 - **Secrets:** API keys stored as SHA-256 hashes; signing secrets AES-256-GCM encrypted at rest.
 
 ## 9. Repo structure
@@ -110,7 +115,7 @@ LIMIT 500 FOR UPDATE SKIP LOCKED;
 relayx/
 ├─ src/core/             # business logic: db, crypto, endpoints, events, outbox, fanout, delivery, signing, backoff, kafka
 ├─ src/functions/        # thin Lambda handlers
-│   ├─ api/  fanout/  delivery/  (later: retry-scheduler/ outbox-sweeper/)
+│   ├─ api/  fanout/  delivery/  retry-scheduler/  outbox-sweeper/
 ├─ src/local/            # local API server, Kafka worker, test receiver
 ├─ chaos-receiver/       # (Week 5) healthy | slow | flaky | 500 | down
 ├─ dashboard/            # (Week 5) Next.js
@@ -128,16 +133,28 @@ relayx/
 |---|---|---|
 | 1 | docker-compose, migrations, endpoints + events API, idempotency, outbox | ✅ |
 | 2 | Kafka producer, fan-out consumer, delivery worker (happy path), signing, outbox sweeper | ✅ |
-| 3 | Retries + scheduler, circuit breaker, DLQ + replay, SSRF guard | |
+| 3 | Retries + scheduler, circuit breaker, DLQ + replay, SSRF guard | ✅ |
 | 4 | Deploy with SST, Kafka → Lambda triggers, CI/CD | |
 | 5 | Chaos receiver, dashboard | |
 | 6 | k6 + chaos tests, metrics, README with diagram, numbers and demo GIF | |
 
-### Notes carried into Week 3
+### Notes carried into Week 4
 
-- The retry scheduler must also re-queue `pending` deliveries older than a minute: a worker can crash after claiming a delivery's lease (it expires after 30 s) or a fan-out publish can fail after the rows are inserted.
-- Deliveries for a disabled endpoint are currently left `pending`; decide whether disabling cancels them or pauses them.
-- On a delivery that becomes `dead`, publish it to `deliveries.dlq`.
+- Lambda timeouts: delivery function > 10 s HTTP timeout (use 30 s, matching the lease). Scheduler and sweeper: 60 s.
+- Set `ALLOW_PRIVATE_ENDPOINTS` and `ALLOW_HTTP_ENDPOINTS` to false (or leave unset) in every deployed stage.
+- Use `KAFKA_TOPIC_PREFIX` per stage if dev and production share one Kafka cluster; create topics with `KAFKA_REPLICAS=3`.
+- Postgres connections: Lambda concurrency × pool size must stay under Neon's connection limit (use Neon's pooled connection string).
+
+### Decisions made in Week 3
+
+- **Disabling an endpoint cancels** its outstanding deliveries (they go `dead` with "endpoint disabled"); after re-enabling, `replay-dead` sends them. Pausing forever would leave deliveries stuck with no end.
+- **Due check in the claim:** a duplicate Kafka message can't retry a delivery before its backoff ends (a Week 2 bug, found while building retries).
+- **Circuit deferrals don't use attempts,** so an outage doesn't burn every delivery's retry budget. When a probe succeeds, deferred deliveries become due at once instead of waiting their old schedule (found in the live outage test: recovery took ~90 s before, seconds after).
+- **SSRF at connect time with undici:** checking DNS before the request leaves a gap (DNS rebinding); the lookup hook checks the exact addresses the socket uses.
+- **Replay resets the retry budget but keeps history:** attempt numbers continue, so the timeline shows every attempt ever made.
+- **Topic prefix (`KAFKA_TOPIC_PREFIX`):** tests use `test.` topics, so a local worker can run while tests do; deployed stages can share a cluster.
+
+### Decisions made in Week 2
 
 ### Decisions made in Week 2
 
