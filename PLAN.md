@@ -124,7 +124,10 @@ relayx/
 ├─ load-tests/           # (Week 6) k6
 ├─ test/
 ├─ docker-compose.yml
-└─ sst.config.ts         # (Week 4)
+├─ sst.config.ts         # AWS infrastructure (SST)
+├─ esbuild-plugins.mjs   # bundling fix shared by SST and scripts/bundle.mjs
+├─ DEPLOY.md             # step-by-step deploy + CI/CD setup
+└─ .github/workflows/ci.yml
 ```
 
 ## 10. Milestones
@@ -134,16 +137,24 @@ relayx/
 | 1 | docker-compose, migrations, endpoints + events API, idempotency, outbox | ✅ |
 | 2 | Kafka producer, fan-out consumer, delivery worker (happy path), signing, outbox sweeper | ✅ |
 | 3 | Retries + scheduler, circuit breaker, DLQ + replay, SSRF guard | ✅ |
-| 4 | Deploy with SST, Kafka → Lambda triggers, CI/CD | |
+| 4 | Deploy with SST, Kafka → Lambda triggers, CI/CD | ✅ built and verified locally; first AWS deploy waits on accounts (DEPLOY.md) |
 | 5 | Chaos receiver, dashboard | |
 | 6 | k6 + chaos tests, metrics, README with diagram, numbers and demo GIF | |
 
-### Notes carried into Week 4
+### Notes carried into Week 5
 
-- Lambda timeouts: delivery function > 10 s HTTP timeout (use 30 s, matching the lease). Scheduler and sweeper: 60 s.
-- Set `ALLOW_PRIVATE_ENDPOINTS` and `ALLOW_HTTP_ENDPOINTS` to false (or leave unset) in every deployed stage.
-- Use `KAFKA_TOPIC_PREFIX` per stage if dev and production share one Kafka cluster; create topics with `KAFKA_REPLICAS=3`.
-- Postgres connections: Lambda concurrency × pool size must stay under Neon's connection limit (use Neon's pooled connection string).
+- After the first real deploy, check the Kafka triggers reach `Enabled` and watch the first cold starts (bundles are 2–3 MB; enable minify if cold starts are slow).
+- `nodejs.plugins` in SST is marked internal in its source; if an SST upgrade drops it, the fallback is to vendor the wasm-utils bundled file via an import alias in our own code.
+- Dashboard (Week 5) needs read endpoints that exist already: `/v1/deliveries`, `/v1/deliveries/:id`, `/v1/events/:id/deliveries`.
+
+### Decisions made in Week 4
+
+- **SST v4 + raw Pulumi for Kafka:** SST has no Kafka component, so the triggers are `aws.lambda.EventSourceMapping` (self-managed Kafka, SASL from a Secrets Manager secret).
+- **Lambda: Node 24, arm64, ESM bundles.** Timeouts: API 15 s, fan-out 30 s, delivery 25 s (under the 30 s lease, over the 10 s HTTP timeout), cron jobs 60 s. `DB_POOL_MAX=5` with Neon's pooled URL.
+- **Bundles are smoke-tested before deploy** (`npm run bundle && npm run smoke:lambda`): the bundled handlers are invoked with API Gateway, Kafka trigger and Scheduler event shapes against local Postgres + Kafka. This caught a crash that would have hit every Lambda: the Kafka client loads `native.wasm` from disk, which bundling breaks. Fixed with an esbuild plugin (shared by SST and the local bundle script) that swaps in the variant with the wasm embedded.
+- **CI deploys via GitHub OIDC** (no stored AWS keys). Migrations and topic creation run before `sst deploy`, so migrations must stay additive. The deploy job is skipped until `AWS_DEPLOY_ROLE_ARN` is set.
+- **Scripts use `--env-file-if-exists`,** so they run in CI without a `.env` file.
+- **Deployed stages never set the `ALLOW_*` flags:** https only, SSRF protection always on.
 
 ### Decisions made in Week 3
 
@@ -153,8 +164,6 @@ relayx/
 - **SSRF at connect time with undici:** checking DNS before the request leaves a gap (DNS rebinding); the lookup hook checks the exact addresses the socket uses.
 - **Replay resets the retry budget but keeps history:** attempt numbers continue, so the timeline shows every attempt ever made.
 - **Topic prefix (`KAFKA_TOPIC_PREFIX`):** tests use `test.` topics, so a local worker can run while tests do; deployed stages can share a cluster.
-
-### Decisions made in Week 2
 
 ### Decisions made in Week 2
 

@@ -1,0 +1,104 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test, bundle, smoke-test Lambdas
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgres://relayx:relayx@localhost:5432/relayx
+      KAFKA_BROKERS: localhost:19092
+      ALLOW_HTTP_ENDPOINTS: "true"
+      ALLOW_PRIVATE_ENDPOINTS: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - name: Start Postgres and Redpanda (same compose file as local dev)
+        run: docker compose up -d --wait postgres redpanda
+
+      - name: Generate a throwaway encryption key
+        run: echo "ENCRYPTION_KEY=$(npm run -s gen:key)" >> "$GITHUB_ENV"
+
+      - run: npm run typecheck
+
+      - name: Typecheck infrastructure (sst.config.ts)
+        run: |
+          npx sst install
+          npm run typecheck:infra
+
+      - run: npm run migrate
+
+      - name: Create Kafka topics
+        run: |
+          npm run kafka:topics
+          KAFKA_TOPIC_PREFIX=test. npm run kafka:topics
+          KAFKA_TOPIC_PREFIX=smoke. npm run kafka:topics
+
+      - run: npm test
+
+      - name: Bundle Lambdas and run the bundles against Postgres + Kafka
+        run: |
+          npm run bundle
+          npm run smoke:lambda
+
+  deploy:
+    name: Deploy to production
+    needs: test
+    # Runs only on pushes to main, and only once AWS is connected (see DEPLOY.md, "CI/CD").
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      id-token: write # GitHub OIDC → short-lived AWS credentials, no stored AWS keys
+      contents: read
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      KAFKA_SASL_MECHANISM: ${{ vars.KAFKA_SASL_MECHANISM || 'PLAIN' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Migrations run before the new code, so they must stay backwards compatible (additive).
+      - name: Run database migrations
+        run: npm run migrate
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+      - name: Create Kafka topics (skips existing ones)
+        run: npm run kafka:topics
+        env:
+          KAFKA_BROKERS: ${{ secrets.KAFKA_BROKERS }}
+          KAFKA_TLS: "true"
+          KAFKA_SASL_USERNAME: ${{ secrets.KAFKA_USERNAME }}
+          KAFKA_SASL_PASSWORD: ${{ secrets.KAFKA_PASSWORD }}
+          KAFKA_REPLICAS: "3"
+
+      - name: Deploy
+        run: npx sst deploy --stage production

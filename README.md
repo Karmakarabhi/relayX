@@ -6,7 +6,7 @@ Built with TypeScript, Kafka, Postgres and AWS Lambda. Full design and roadmap: 
 
 ## Status
 
-Weeks 1–3 of 6 done: API, idempotency, transactional outbox, Kafka fan-out, signed delivery, retries with backoff, per-endpoint circuit breaker, dead-letter queue with replay, SSRF protection. AWS deployment comes in Week 4.
+Weeks 1–4 of 6 done: API, idempotency, transactional outbox, Kafka fan-out, signed delivery, retries with backoff, per-endpoint circuit breaker, dead-letter queue with replay, SSRF protection, AWS infrastructure (SST) and CI/CD. Deploying: see [DEPLOY.md](DEPLOY.md).
 
 ## How an event flows
 
@@ -95,9 +95,13 @@ Signatures follow the [Standard Webhooks](https://www.standardwebhooks.com) spec
 ## Tests
 
 ```bash
-npm test          # unit tests always; integration tests when DATABASE_URL is set
-npm run typecheck
+npm test                 # unit tests always; integration tests when DATABASE_URL is set
+npm run typecheck        # app code
+npm run typecheck:infra  # sst.config.ts (run `npx sst install` once first)
+npm run bundle && npm run smoke:lambda   # bundle the Lambdas and run the bundles locally
 ```
+
+CI runs all of these on every push ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 
 ## API
 
@@ -124,3 +128,4 @@ Errors use one shape: `{ "error": { "code": "...", "message": "...", "details": 
 | `src/functions/*/handler.ts` | Thin AWS Lambda entry points (API, fan-out, delivery, retry scheduler, outbox sweeper) |
 | `src/local/` | Local API server, worker (Kafka consumers) and test receiver |
 | `db/migrations/` | SQL migrations, applied by `npm run migrate` |
+| `sst.config.ts` | AWS infrastructure: API Gateway, 5 Lambdas, Kafka triggers, schedules |

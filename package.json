@@ -8,17 +8,20 @@
     "node": ">=22.22"
   },
   "scripts": {
-    "dev": "node --watch --env-file=.env src/local/server.ts",
-    "worker": "node --watch --env-file=.env src/local/worker.ts",
-    "receiver": "node --env-file=.env src/local/receiver.ts",
+    "dev": "node --watch --env-file-if-exists=.env src/local/server.ts",
+    "worker": "node --watch --env-file-if-exists=.env src/local/worker.ts",
+    "receiver": "node --env-file-if-exists=.env src/local/receiver.ts",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "migrate": "node --env-file=.env scripts/migrate.ts",
-    "seed": "node --env-file=.env scripts/seed.ts",
-    "kafka:topics": "node --env-file=.env scripts/kafka-topics.ts",
+    "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "seed": "node --env-file-if-exists=.env scripts/seed.ts",
+    "kafka:topics": "node --env-file-if-exists=.env scripts/kafka-topics.ts",
     "gen:key": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bundle": "node scripts/bundle.mjs",
+    "typecheck:infra": "tsc -p tsconfig.sst.json",
+    "smoke:lambda": "node --env-file-if-exists=.env scripts/lambda-smoke.ts"
   },
   "dependencies": {
     "@hono/aws-lambda": "^1.0.3",
@@ -32,6 +35,8 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "sst": "^4.17.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"
