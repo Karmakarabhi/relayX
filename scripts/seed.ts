@@ -1,5 +1,5 @@
-import { createApp } from "../src/core/apps.js";
-import { closePool } from "../src/core/db.js";
+import { createApp } from "../src/core/apps.ts";
+import { closePool } from "../src/core/db.ts";
 
 // Usage: npm run seed -- "Demo Payments App"
 const name = process.argv[2] ?? "Demo App";

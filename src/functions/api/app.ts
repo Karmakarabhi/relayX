@@ -2,16 +2,16 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
-import { authenticate, type AppRecord } from "../../core/apps.js";
-import * as endpoints from "../../core/endpoints.js";
-import { ApiError } from "../../core/errors.js";
-import * as events from "../../core/events.js";
+import { authenticate, type AppRecord } from "../../core/apps.ts";
+import * as endpoints from "../../core/endpoints.ts";
+import { ApiError } from "../../core/errors.ts";
+import * as events from "../../core/events.ts";
 import {
   createEndpointBody,
   idempotencyKey,
   publishEventBody,
   updateEndpointBody,
-} from "../../core/schemas.js";
+} from "../../core/schemas.ts";
 
 type Env = { Variables: { app: AppRecord } };
 

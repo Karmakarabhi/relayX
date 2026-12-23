@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { closePool, getPool, withTransaction } from "../src/core/db.js";
+import { closePool, getPool, withTransaction } from "../src/core/db.ts";
 
 const dir = join(import.meta.dirname, "..", "db", "migrations");
 

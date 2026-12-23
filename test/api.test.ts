@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createApp } from "../src/core/apps.js";
-import { closePool, getPool } from "../src/core/db.js";
-import { api } from "../src/functions/api/app.js";
+import { createApp } from "../src/core/apps.ts";
+import { closePool, getPool } from "../src/core/db.ts";
+import { closeProducer } from "../src/core/kafka.ts";
+import { api } from "../src/functions/api/app.ts";
 
 // Integration tests: need Postgres running (npm run db:up && npm run migrate).
 const hasDb = Boolean(process.env.DATABASE_URL);
@@ -31,6 +32,7 @@ describe.skipIf(!hasDb)("RelayX API (integration)", () => {
   afterAll(async () => {
     await getPool().query(`DELETE FROM apps WHERE id = $1`, [appId]);
     await closePool();
+    await closeProducer();
   });
 
   it("rejects requests without a valid API key", async () => {

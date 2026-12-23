@@ -1,6 +1,6 @@
-import { generateApiKey, hashApiKey } from "./crypto.js";
-import { getPool } from "./db.js";
-import { ApiError } from "./errors.js";
+import { generateApiKey, hashApiKey } from "./crypto.ts";
+import { getPool } from "./db.ts";
+import { ApiError } from "./errors.ts";
 
 export interface AppRecord {
   id: string;

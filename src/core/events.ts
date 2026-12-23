@@ -1,7 +1,9 @@
-import { hashRequest } from "./crypto.js";
-import { getPool, withTransaction } from "./db.js";
-import { ApiError, notFound } from "./errors.js";
-import type { PublishEventInput } from "./schemas.js";
+import { hashRequest } from "./crypto.ts";
+import { getPool, withTransaction } from "./db.ts";
+import { ApiError, notFound } from "./errors.ts";
+import { errorMessage, log } from "./log.ts";
+import { publishEventToKafka } from "./outbox.ts";
+import type { PublishEventInput } from "./schemas.ts";
 
 export interface EventRecord {
   id: string;
@@ -39,8 +41,15 @@ export async function publishEvent(
   });
 
   if (inserted) {
-    // Week 2: publish to the Kafka "events" topic here and mark outbox.published_at.
-    // If that publish fails, the outbox sweeper republishes it, so the event is never lost.
+    try {
+      await publishEventToKafka(inserted.id);
+    } catch (err) {
+      // The event is safely committed with an outbox row; the sweeper republishes it.
+      log("warn", "kafka publish failed, outbox sweeper will retry", {
+        event_id: inserted.id,
+        error: errorMessage(err),
+      });
+    }
     return { event: inserted, created: true };
   }
 

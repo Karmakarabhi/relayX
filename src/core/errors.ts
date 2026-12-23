@@ -1,12 +1,16 @@
+export type ApiErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 500;
+
 export class ApiError extends Error {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 500,
-    readonly code: string,
-    message: string,
-    readonly details?: unknown,
-  ) {
+  readonly status: ApiErrorStatus;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(status: ApiErrorStatus, code: string, message: string, details?: unknown) {
     super(message);
     this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
   }
 }
 

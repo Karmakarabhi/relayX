@@ -32,7 +32,7 @@ services:
     environment:
       KAFKA_BROKERS: redpanda:9092
     ports:
-      - "8080:8080"
+      - "${CONSOLE_PORT:-18080}:8080"
     depends_on:
       - redpanda
 

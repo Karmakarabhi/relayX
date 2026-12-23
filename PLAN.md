@@ -108,10 +108,10 @@ LIMIT 500 FOR UPDATE SKIP LOCKED;
 
 ```
 relayx/
-├─ src/core/             # business logic: db, crypto, endpoints, events (later: signing, backoff, circuit, kafka)
+├─ src/core/             # business logic: db, crypto, endpoints, events, outbox, fanout, delivery, signing, backoff, kafka
 ├─ src/functions/        # thin Lambda handlers
-│   ├─ api/  (later: fanout/ delivery/ retry-scheduler/ outbox-sweeper/)
-├─ src/local/            # local server + local Kafka consumer runner
+│   ├─ api/  fanout/  delivery/  (later: retry-scheduler/ outbox-sweeper/)
+├─ src/local/            # local API server, Kafka worker, test receiver
 ├─ chaos-receiver/       # (Week 5) healthy | slow | flaky | 500 | down
 ├─ dashboard/            # (Week 5) Next.js
 ├─ db/migrations/
@@ -127,11 +127,24 @@ relayx/
 | Week | Deliverable | Status |
 |---|---|---|
 | 1 | docker-compose, migrations, endpoints + events API, idempotency, outbox | ✅ |
-| 2 | Kafka producer, fan-out consumer, delivery worker (happy path), signing | |
+| 2 | Kafka producer, fan-out consumer, delivery worker (happy path), signing, outbox sweeper | ✅ |
 | 3 | Retries + scheduler, circuit breaker, DLQ + replay, SSRF guard | |
 | 4 | Deploy with SST, Kafka → Lambda triggers, CI/CD | |
 | 5 | Chaos receiver, dashboard | |
 | 6 | k6 + chaos tests, metrics, README with diagram, numbers and demo GIF | |
+
+### Notes carried into Week 3
+
+- The retry scheduler must also re-queue `pending` deliveries older than a minute: a worker can crash after claiming a delivery's lease (it expires after 30 s) or a fan-out publish can fail after the rows are inserted.
+- Deliveries for a disabled endpoint are currently left `pending`; decide whether disabling cancels them or pauses them.
+- On a delivery that becomes `dead`, publish it to `deliveries.dlq`.
+
+### Decisions made in Week 2
+
+- **Kafka client:** `@platformatic/kafka` (pure JavaScript, maintained). `kafkajs` is unmaintained since 2023; the Confluent client needs a native library built for Lambda's Linux.
+- **No `tsx`:** it loaded a second copy of a Kafka-client dependency and broke the client. Node 22.22+ runs the TypeScript directly; imports use `.ts` extensions and `erasableSyntaxOnly` keeps the code runnable.
+- **Delivery lease** (`deliveries.locked_until`, migration 002): Kafka is at-least-once, so two workers can get the same delivery; only the one holding the lease sends it.
+- **Messages carry IDs only** (`event_id`, `delivery_id`); Postgres is the source of truth, so a replayed message can't send stale data.
 
 ## 11. Tests that prove it works
 

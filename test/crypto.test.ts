@@ -7,7 +7,7 @@ import {
   generateApiKey,
   hashApiKey,
   hashRequest,
-} from "../src/core/crypto.js";
+} from "../src/core/crypto.ts";
 
 beforeAll(() => {
   process.env.ENCRYPTION_KEY ??= randomBytes(32).toString("base64");

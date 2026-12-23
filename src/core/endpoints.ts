@@ -1,7 +1,7 @@
-import { encryptSecret, generateSigningSecret } from "./crypto.js";
-import { getPool } from "./db.js";
-import { notFound } from "./errors.js";
-import type { CreateEndpointInput, UpdateEndpointInput } from "./schemas.js";
+import { encryptSecret, generateSigningSecret } from "./crypto.ts";
+import { getPool } from "./db.ts";
+import { notFound } from "./errors.ts";
+import type { CreateEndpointInput, UpdateEndpointInput } from "./schemas.ts";
 
 export interface Endpoint {
   id: string;
