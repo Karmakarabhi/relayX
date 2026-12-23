@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: relayx
+      POSTGRES_PASSWORD: relayx
+      POSTGRES_DB: relayx
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relayx"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Kafka-compatible broker, used from Week 2 (topics: events, deliveries, deliveries.dlq)
+  redpanda:
+    image: redpandadata/redpanda:v24.2.13
+    command:
+      - redpanda start
+      - --mode dev-container
+      - --smp 1
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+
+  redpanda-console:
+    image: redpandadata/console:v2.8.0
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+    ports:
+      - "8080:8080"
+    depends_on:
+      - redpanda
+
+volumes:
+  pgdata:
